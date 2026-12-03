@@ -311,45 +311,25 @@ class MainActivity : ComponentActivity() {
                 LocalIsInPipMode provides isInPipModeState.value,
                 LocalDensity provides density,
             ) {
-                val app = application as App
-                var onboardingComplete by remember { mutableStateOf(app.onboardingManager.isComplete) }
-                Box(Modifier.fillMaxSize().onGloballyPositioned { startupPresentation.contentLaidOut = true }) {
-                    if (onboardingComplete) {
-                        MetrolistApp(
-                            navigationSaveKey = navigationRestoration.saveKey,
-                            incomingIntent = incomingIntentState.value,
-                            incomingPlaybackSong = incomingPlaybackSong,
-                            onExitApp = ::exitApp,
-                            onIncomingIntentConsumed = { consumed ->
-                                if (incomingIntentState.value === consumed) {
-                                    incomingIntentState.value = null
-                                    setIntent(Intent(this@MainActivity, MainActivity::class.java))
-                                }
-                            },
-                        )
-                    } else {
-                        val tvDevice = remember { isAndroidTv() }
-                        CompositionLocalProvider(LocalIsTv provides tvDevice) {
-                            MetrolistTheme {
-                                OnboardingScreen(
-                                    migration = app.legacyInstallMigration,
-                                    hasLegacyInstallationOverride = app.hadLegacyInstallationAtStartup,
-                                    onComplete = { sendCrashReports, destination ->
-                                        app.completeOnboarding(sendCrashReports)
-                                        incomingIntentState.value =
-                                            when (destination) {
-                                                OnboardingDestination.HOME -> incomingIntentState.value
-                                                OnboardingDestination.LOGIN -> Intent(ACTION_LOGIN)
-                                                OnboardingDestination.BACKUP_RESTORE -> Intent(ACTION_BACKUP_RESTORE)
-                                            }
-                                        prepareIncomingPlayback()
-                                        onboardingComplete = true
-                                    },
-                                )
-                            }
-                        }
-                    }
+                                val app = application as App
+                if (!app.onboardingManager.isComplete) {
+                    app.completeOnboarding(false)
                 }
+                Box(Modifier.fillMaxSize().onGloballyPositioned { startupPresentation.contentLaidOut = true }) {
+                    MetrolistApp(
+                        navigationSaveKey = navigationRestoration.saveKey,
+                        incomingIntent = incomingIntentState.value,
+                        incomingPlaybackSong = incomingPlaybackSong,
+                        onExitApp = ::exitApp,
+                        onIncomingIntentConsumed = { consumed ->
+                            if (incomingIntentState.value === consumed) {
+                                incomingIntentState.value = null
+                                setIntent(Intent(this@MainActivity, MainActivity::class.java))
+                            }
+                        },
+                    )
+                }
+
             }
         }
     }
