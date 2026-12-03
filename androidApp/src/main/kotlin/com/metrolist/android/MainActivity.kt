@@ -310,8 +310,8 @@ class MainActivity : ComponentActivity() {
                 LocalMinimumInteractiveComponentSize provides LocalMinimumInteractiveComponentSize.current * touchTargetScale,
                 LocalIsInPipMode provides isInPipModeState.value,
                 LocalDensity provides density,
-            ) {
-                                val app = application as App
+                ) {
+                val app = application as App
                 if (!app.onboardingManager.isComplete) {
                     app.completeOnboarding(false)
                 }
@@ -329,9 +329,7 @@ class MainActivity : ComponentActivity() {
                         },
                     )
                 }
-
             }
-        }
     }
 
     private fun endStartupTrace() {
