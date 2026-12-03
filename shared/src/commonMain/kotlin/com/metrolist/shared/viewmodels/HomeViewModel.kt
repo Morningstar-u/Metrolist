@@ -2334,7 +2334,22 @@ internal data class HomeFilterIdentity(
     fun requiresRefreshAfter(previous: HomeFilterIdentity): Boolean =
         !songs.containsAll(previous.songs) || !artists.containsAll(previous.artists) ||
             settings.zip(previous.settings).any { (current, old) -> old && !current } ||
-                        minimumDuration  boundedHomeChipCache(
+                                    minimumDuration.compareTo(previous.minimumDuration) == -1 || !aiArtists.containsAll(previous.aiArtists)
+}
+
+private fun homeFilterIdentity() =
+    HomeFilterIdentity(
+        songs = BlockedContent.songIds(),
+        artists = BlockedContent.artists().mapTo(mutableSetOf()) { "${it.id}:${it.name}" },
+        settings =
+            Settings.shared.run {
+                listOf(explicitOnly, hideExplicit && !explicitOnly, hideVideoSongs, hideNonMusicalVideos, true)
+            },
+        minimumDuration = Settings.shared.run { if (hideShortSongs) minimumSongDurationSeconds.toLong() else 0L },
+        aiArtists = Settings.shared.run { if (blockAiSlopArtists) AiSlopBlocklist.parse(aiSlopBlocklistCache) else emptySet() },
+    )
+
+internal fun <K, T> boundedHomeChipCache(
     cache: Map<K, T>,
     key: K,
     value: T,
