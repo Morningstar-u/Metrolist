@@ -33,6 +33,7 @@ import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+
 import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.PagerDefaults
 import androidx.compose.foundation.pager.rememberPagerState
@@ -64,6 +65,7 @@ import androidx.compose.material3.carousel.HorizontalMultiBrowseCarousel
 import androidx.compose.material3.carousel.rememberCarouselState
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
+
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
@@ -98,6 +100,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
+
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -130,6 +133,7 @@ import com.metrolist.shared.generated.resources.artist_refresh
 import com.metrolist.shared.generated.resources.artist_subscriber_count
 import com.metrolist.shared.generated.resources.back
 import com.metrolist.shared.generated.resources.downloaded
+
 import com.metrolist.shared.generated.resources.error_occurred
 import com.metrolist.shared.generated.resources.error_unknown
 import com.metrolist.shared.generated.resources.loading
@@ -163,6 +167,7 @@ import com.metrolist.shared.settings.Settings
 import com.metrolist.shared.settings.displayName
 import com.metrolist.shared.settings.displayTitle
 import com.metrolist.shared.state.SongMetadataState
+
 import com.metrolist.shared.ui.LocalIsTv
 import com.metrolist.shared.ui.components.BlurredArtworkBackground
 import com.metrolist.shared.ui.components.CollectionPreviews
@@ -462,7 +467,6 @@ private fun ArtistScreenContent(
         val widthBreakpoint = maxWidth.widthBreakpoint
         val isWide = widthBreakpoint >= AdaptiveWidthBreakpoint.EXPANDED
         val isMedium = widthBreakpoint == AdaptiveWidthBreakpoint.MEDIUM
-        // Phones show the whole square profile picture; wider layouts keep the banner strip.
         val squareHeader = !isWide && !isMedium
         val headerImageHeight =
             if (squareHeader) {
@@ -480,7 +484,6 @@ private fun ArtistScreenContent(
         val titleBottom = remember { mutableFloatStateOf(Float.POSITIVE_INFINITY) }
         val surface = MaterialTheme.colorScheme.surface
         val headerTop = contentPadding.calculateTopPadding()
-        // The picture stays put while the list scrolls; the page content slides up over it.
         ArtistHeaderImage(
             imageUrl = if (squareHeader) artist.thumbnail ?: artist.banner else artist.banner ?: artist.thumbnail,
             square = squareHeader,
@@ -494,13 +497,13 @@ private fun ArtistScreenContent(
                     },
                 ),
         )
-        DragScrollableColumn(
+
+                DragScrollableColumn(
             state = listState,
             modifier =
                 Modifier
                     .fillMaxSize()
                     .drawBehind {
-                        // Items below the header gap are transparent, so paint the page behind them.
                         val coverTop =
                             if (listState.firstVisibleItemIndex == 0) {
                                 (headerTop + headerImageHeight).toPx() - listState.firstVisibleItemScrollOffset
@@ -508,7 +511,6 @@ private fun ArtistScreenContent(
                                 0f
                             }
                         val top = coverTop.coerceAtLeast(0f)
-                        // Rounded like a sheet over the picture, flattening as it reaches the top edge.
                         val radius = minOf(28.dp.toPx(), top)
                         drawRoundRect(
                             color = surface,
@@ -548,7 +550,7 @@ private fun ArtistScreenContent(
                     onMixClick = onMixClick,
                     onSubscribeClick = onSubscribeClick,
                     onUnblockClick = onUnblockClick,
-                    description = description.takeIf { onAboutClick == null },
+                    description = description,
                 )
             }
 
@@ -581,21 +583,7 @@ private fun ArtistScreenContent(
                     onLikeSong = onLikeSong,
                     isWide = isWide,
                     isMedium = isMedium,
-                    about =
-                        onAboutClick?.let { onClick ->
-                            {
-                                item(key = "artist_about", contentType = "about") {
-                                    ArtistAboutCard(
-                                        artist = artist,
-                                        description = description,
-                                        imageUrl = aboutImageUrl,
-                                        isWide = isWide,
-                                        descriptionLines = if (isWide || isMedium) 2 else 4,
-                                        onClick = onClick,
-                                    )
-                                }
-                            }
-                        },
+                    about = null,
                 )
             }
 
@@ -609,9 +597,8 @@ private fun ArtistScreenContent(
             }
             LaunchedEffect(showAppBar) { onAppBarVisibleChange(showAppBar) }
             val progress by animateFloatAsState(if (showAppBar) 1f else 0f, MaterialTheme.motionScheme.fastEffectsSpec())
-            val surface = MaterialTheme.colorScheme.surface
+            val surfaceColor = MaterialTheme.colorScheme.surface
             val iconColor = lerp(Color.White, MaterialTheme.colorScheme.onSurface, progress)
-            // The list starts behind this bar, so D-pad focus search never treats it as below.
             val buttonModifier =
                 Modifier
                     .drawBehind { drawCircle(Color.Black, alpha = 0.4f * (1f - progress)) }
@@ -654,7 +641,7 @@ private fun ArtistScreenContent(
                 modifier =
                     Modifier
                         .onGloballyPositioned { appBarBottom.floatValue = it.boundsInWindow().bottom }
-                        .drawBehind { drawRect(surface, alpha = progress) },
+                        .drawBehind { drawRect(surfaceColor, alpha = progress) },
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = Color.Transparent),
                 windowInsets = headerWindowInsets,
             )
@@ -877,7 +864,6 @@ private fun ArtistHeader(
         modifier = Modifier.fillMaxWidth(),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
-        // Leaves the pinned picture behind the list visible until the content scrolls over it.
         Spacer(Modifier.fillMaxWidth().height(imageHeight))
         Column(Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth()) {
             ArtistHeaderDetails(
@@ -975,7 +961,6 @@ private fun ArtistHeaderImage(
                 .fillMaxSize()
                 .background(
                     if (square) {
-                        // Only the lower edge blends into the page so the whole picture stays visible.
                         Brush.verticalGradient(
                             0f to Color.Black.copy(alpha = 0.25f),
                             0.18f to Color.Transparent,
@@ -1123,7 +1108,8 @@ private fun ArtistActionRow(
     val textMeasurer = rememberTextMeasurer()
     val density = LocalDensity.current
     val tonalColors = FilledTonalToggleButtonDefaults.colors()
-    val subscribeColor by animateColorAsState(
+
+        val subscribeColor by animateColorAsState(
         if (isSubscribed) MaterialTheme.colorScheme.primary else tonalColors.containerColor,
         animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
     )
@@ -1131,7 +1117,6 @@ private fun ArtistActionRow(
         if (isSubscribed) MaterialTheme.colorScheme.onPrimary else tonalColors.contentColor,
         animationSpec = MaterialTheme.motionScheme.defaultEffectsSpec(),
     )
-    // BoxWithConstraints composes at the lookahead width; keep ButtonGroup and its menu at that width in both passes.
     val actionSizing = LocalNavSharedTransitionScope.current?.run { Modifier.skipToLookaheadSize { true } } ?: Modifier
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
@@ -1163,7 +1148,8 @@ private fun ArtistActionRow(
                         ArtistPlaceholderBlock(Modifier.width(widths.playWidth).height(rowHeight), MaterialTheme.shapes.small)
                     }
                 } else {
-                    ButtonGroup(
+
+                                        ButtonGroup(
                         overflowIndicator = { ButtonGroupDefaults.OverflowIndicator(it) },
                         expandedRatio = 1f,
                         horizontalArrangement = Arrangement.spacedBy(widths.spacing),
@@ -1200,14 +1186,13 @@ private fun ArtistActionRow(
                                 },
                                 menuContent = { DropdownMenuItem(text = { Text(subscribeLabel) }, onClick = onSubscribeClick) },
                             )
-                        }
-                        if (showSubscribe) {
                             customItem(
                                 buttonGroupContent = { Spacer(Modifier.width(widths.separation)) },
                                 menuContent = {},
                             )
                         }
-                        listOf(radioLabel, shuffleLabel).forEachIndexed { index, label ->
+
+                                                listOf(radioLabel, shuffleLabel).forEachIndexed { index, label ->
                             val onClick = if (index == 0) onMixClick else onShuffleClick
                             val showLabel = index == 0 && widths.labelRadio
                             customItem(
@@ -1335,7 +1320,9 @@ private fun ArtistSectionContent(
     val isVideoShelf = remember(items, isVideo) { items.isVideoShelf(allowUntypedSongs = isVideo) }
     val isSongShelf = remember(items) { items.all { it is SongItem } }
     val release = (items.singleOrNull() as? AlbumItem)?.takeIf { isLatestRelease }
-    if (release != null) {
+
+
+        if (release != null) {
         val menuLabel = stringResource(Res.string.more_options)
         val imageSize = if (isSpacious) 180.dp else 135.dp
         val token = "artist:$sectionKey:0"
@@ -1411,9 +1398,9 @@ private fun ArtistSectionContent(
             onItemsVisible = onItemsVisible,
             continuationContent = continuationContent,
         )
-    } else if (isLibrary) {
+
+            } else if (isLibrary) {
         val carouselState = rememberCarouselState { items.size + if (continuationContent != null) 1 else 0 }
-        // Material 3 1.13 defaults to one item per fling; keep capped momentum with snapping.
         val carouselFling = rememberGalleryFlingBehavior(CarouselDefaults.multiBrowseFlingBehavior(carouselState))
         HorizontalMultiBrowseCarousel(
             state = carouselState,
@@ -1501,7 +1488,8 @@ private fun ArtistSectionContent(
                 }
             }
         }
-    } else {
+
+            } else {
         val imageSize =
             if (isVideo) {
                 if (isSpacious) 320.dp else 280.dp
@@ -1509,7 +1497,6 @@ private fun ArtistSectionContent(
                 CarouselItemSize
             }
         val carouselState = rememberCarouselState { items.size + if (continuationContent != null) 1 else 0 }
-        // Material 3 1.13 defaults to one item per fling; keep capped momentum with snapping.
         val carouselFling = rememberGalleryFlingBehavior(CarouselDefaults.multiBrowseFlingBehavior(carouselState))
         HorizontalMultiBrowseCarousel(
             state = carouselState,
@@ -1679,7 +1666,8 @@ private fun ArtistSongListItem(
                 AsyncImage(url = song.previewThumbnailUrl, modifier = Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
             }
         }
-        Spacer(Modifier.width(16.dp))
+
+                Spacer(Modifier.width(16.dp))
         Row(Modifier.weight(1f), verticalAlignment = Alignment.CenterVertically) {
             ListItemTitle(
                 text = song.title,
@@ -1769,101 +1757,6 @@ private fun artistCardModifier(isWide: Boolean): Modifier =
     }
 
 @Composable
-private fun ArtistAboutCard(
-    artist: ArtistItem,
-    description: String?,
-    imageUrl: String?,
-    isWide: Boolean,
-    descriptionLines: Int,
-    onClick: () -> Unit,
-) {
-    val navigating = isNavTransitionRunning()
-    var displayedUrl by remember(artist.id) { mutableStateOf(imageUrl) }
-    LaunchedEffect(imageUrl, navigating) {
-        if (!navigating) displayedUrl = imageUrl
-    }
-    val photoUrl = displayedUrl
-    Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
-        Column(modifier = Modifier.widthIn(max = ContentMaxWidth).fillMaxWidth().padding(top = 15.dp)) {
-            SectionTitle(
-                title = stringResource(Res.string.about),
-                modifier = Modifier.padding(horizontal = if (isWide) 24.dp else 16.dp),
-                isWide = isWide,
-            )
-            Spacer(Modifier.height(10.dp))
-            Surface(
-                onClick = onClick,
-                modifier = artistCardModifier(isWide).navigationPageSource(),
-                shape = RoundedCornerShape(28.dp),
-                color = if (photoUrl.isNullOrBlank()) MaterialTheme.colorScheme.surfaceContainer else Color.Transparent,
-            ) {
-                Box(contentAlignment = Alignment.BottomStart) {
-                    if (!photoUrl.isNullOrBlank()) {
-                        val gradient by navGradientStrength(settled = 1f)
-                        ArtistAboutPhoto(
-                            url = photoUrl,
-                            gradient = { gradient },
-                            modifier = Modifier.artistPhotoNavTransition(photoUrl, RoundedCornerShape(28.dp)).fillMaxWidth().height(420.dp),
-                            alignment = BiasAlignment(0f, -0.44f),
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.artistPhotoNavOverlayContent().fillMaxWidth().padding(horizontal = 28.dp, vertical = 24.dp),
-                        horizontalArrangement = Arrangement.spacedBy(20.dp),
-                        verticalAlignment = Alignment.Bottom,
-                    ) {
-                        ArtistAboutCardText(artist, description, descriptionLines, Modifier.weight(1f))
-                        Icon(
-                            MetrolistIcons.AutoMirrored.Filled.ArrowForward,
-                            contentDescription = null,
-                            modifier = Modifier.padding(bottom = 2.dp).size(28.dp),
-                            tint = MaterialTheme.colorScheme.onSurface,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun ArtistAboutCardText(
-    artist: ArtistItem,
-    description: String?,
-    descriptionLines: Int,
-    modifier: Modifier,
-) {
-    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            artist.displayTitle,
-            style = MaterialTheme.typography.headlineMediumEmphasized,
-            fontSize = 30.sp,
-            lineHeight = 33.sp,
-            color = MaterialTheme.colorScheme.onSurface,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        val monthlyAudience =
-            artist.monthlyListeners
-                ?.let { monthlyAudienceText(it, stringResource(Res.string.monthly_audience_short)) }
-        if (monthlyAudience != null) {
-            Text(monthlyAudience, style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
-        }
-        if (!description.isNullOrBlank()) {
-            Text(
-                text = description,
-                style = MaterialTheme.typography.bodyMedium,
-                fontSize = 15.sp,
-                lineHeight = 22.sp,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = descriptionLines,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
-    }
-}
-
-@Composable
 private fun ArtistAbout(
     description: String,
     modifier: Modifier,
@@ -1904,3 +1797,4 @@ private fun ArtistAbout(
         }
     }
 }
+
