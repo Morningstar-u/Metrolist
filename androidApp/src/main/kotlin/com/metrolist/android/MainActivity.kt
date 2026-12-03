@@ -309,31 +309,30 @@ class MainActivity : ComponentActivity() {
                 LocalViewConfiguration provides viewConfiguration,
                 LocalMinimumInteractiveComponentSize provides LocalMinimumInteractiveComponentSize.current * touchTargetScale,
                 LocalIsInPipMode provides isInPipModeState.value,
-                LocalDensity provides density,
-                ) {
-                val app = application as App
-                if (!app.onboardingManager.isComplete) {
-                    app.completeOnboarding(false)
-                }
-                Box(Modifier.fillMaxSize().onGloballyPositioned { startupPresentation.contentLaidOut = true }) {
-                    MetrolistApp(
-                        navigationSaveKey = navigationRestoration.saveKey,
-                        incomingIntent = incomingIntentState.value,
-                        incomingPlaybackSong = incomingPlaybackSong,
-                        onExitApp = ::exitApp,
-                        onIncomingIntentConsumed = { consumed ->
-                            if (incomingIntentState.value === consumed) {
-                                incomingIntentState.value = null
-                                setIntent(Intent(this@MainActivity, MainActivity::class.java))
-                            }
-                        },
-                    )
-                }
+                            LocalDensity provides density,
+        ) {
+            val app = application as App
+            if (!app.onboardingManager.isComplete) {
+                app.completeOnboarding(false)
+            }
+            Box(Modifier.fillMaxSize().onGloballyPositioned { startupPresentation.contentLaidOut = true }) {
+                MetrolistApp(
+                    navigationSaveKey = navigationRestoration.saveKey,
+                    incomingIntent = incomingIntentState.value,
+                    incomingPlaybackSong = incomingPlaybackSong,
+                    onExitApp = ::exitApp,
+                    onIncomingIntentConsumed = { consumed ->
+                        if (incomingIntentState.value === consumed) {
+                            incomingIntentState.value = null
+                            setIntent(Intent(this@MainActivity, MainActivity::class.java))
+                        }
+                    },
+                )
             }
         }
     }
 
-        private fun endStartupTrace() {
+    private fun endStartupTrace() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && startupTraceOpen) {
             Trace.endAsyncSection("Metrolist.startup.firstFrame", hashCode())
             startupTraceOpen = false
