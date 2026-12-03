@@ -330,9 +330,10 @@ class MainActivity : ComponentActivity() {
                     )
                 }
             }
+        }
     }
 
-    private fun endStartupTrace() {
+    private fun endStartupTrace(
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && startupTraceOpen) {
             Trace.endAsyncSection("Metrolist.startup.firstFrame", hashCode())
             startupTraceOpen = false
