@@ -2334,11 +2334,12 @@ internal data class HomeFilterIdentity(
     fun requiresRefreshAfter(previous: HomeFilterIdentity): Boolean =
         !songs.containsAll(previous.songs) || !artists.containsAll(previous.artists) ||
             settings.zip(previous.settings).any { (current, old) -> old && !current } ||
-            minimumDuration  boundedHomeChipCache(
+                        minimumDuration  boundedHomeChipCache(
     cache: Map<K, T>,
     key: K,
     value: T,
 ): Map<K, T> =
+
 
     ((cache - key) + (key to value))
         .entries
