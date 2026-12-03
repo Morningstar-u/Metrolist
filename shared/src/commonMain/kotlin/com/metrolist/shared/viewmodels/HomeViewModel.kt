@@ -37,6 +37,7 @@ import com.metrolist.shared.model.isQuickPicksSection
 import com.metrolist.shared.model.mergeAndDeduplicateHomeSections
 import com.metrolist.shared.model.toSongItem
 import com.metrolist.shared.model.withoutRegionalCharts
+
 import com.metrolist.shared.settings.AiSlopBlocklist
 import com.metrolist.shared.settings.BlockedContent
 import com.metrolist.shared.settings.HiddenHomeItems
@@ -82,11 +83,11 @@ import kotlin.io.encoding.Base64
 import kotlin.time.TimeSource
 
 private const val HOME_CHIP_FRESHNESS_MS = 120_000L
-private const val HOME_CHIP_CACHE_SIZE = 6
+private const val HOME_CHIP_CACHE_SIZE = 4
 private const val HOME_LOG_TAG = "HomeViewModel"
 
-private const val HOME_SNAPSHOT_SECTIONS = 8
-private const val HOME_SNAPSHOT_ITEMS = 24
+private const val HOME_SNAPSHOT_SECTIONS = 4
+private const val HOME_SNAPSHOT_ITEMS = 12
 
 private class HomeLibraryRevisionChangedException : Exception()
 
@@ -99,13 +100,12 @@ internal fun HomeViewModel.HomeUiState.startupSnapshot(): HomeViewModel.HomeUiSt
     fun List<HomeSection>.bounded() = take(HOME_SNAPSHOT_SECTIONS).map { it.copy(items = it.items.take(HOME_SNAPSHOT_ITEMS)) }
     return copy(
         data = data?.bounded(),
-        discoverySections = discoverySections.bounded(),
+        discoverySections = emptyList(),
         sections = sections.ifEmpty { uncategorizedHomeSections(data.orEmpty()) }.bounded(),
-        // A continuation from the full feed would skip shelves omitted from this startup snapshot.
         continuation = null,
         requestedHomeContinuations = emptySet(),
-        trending = trending.take(HOME_SNAPSHOT_ITEMS),
-        albumCharts = albumCharts.take(HOME_SNAPSHOT_ITEMS),
+        trending = emptyList(),
+        albumCharts = emptyList(),
         quickPicks = quickPicks.take(HOME_SNAPSHOT_ITEMS),
         speedDialItems =
             speedDialItems.filter { it.id in speedDialPinnedIds } +
@@ -113,11 +113,11 @@ internal fun HomeViewModel.HomeUiState.startupSnapshot(): HomeViewModel.HomeUiSt
         newReleases = newReleases.take(HOME_SNAPSHOT_ITEMS),
         keepListening = keepListening.take(HOME_SNAPSHOT_ITEMS),
         forgottenFavorites = forgottenFavorites.take(HOME_SNAPSHOT_ITEMS),
-        communityPlaylist = communityPlaylist.take(HOME_SNAPSHOT_ITEMS),
-        moodsAndGenres = moodsAndGenres.take(HOME_SNAPSHOT_ITEMS),
+        communityPlaylist = emptyList(),
+        moodsAndGenres = emptyList(),
         recentlyPlayed = recentlyPlayed.take(HOME_SNAPSHOT_ITEMS),
         recapPlaylists = recapPlaylists.take(HOME_SNAPSHOT_ITEMS),
-        podcasts = podcasts.take(HOME_SNAPSHOT_ITEMS),
+        podcasts = emptyList(),
         similarRecommendations =
             similarRecommendations.take(HOME_SNAPSHOT_SECTIONS).map {
                 it.copy(items = it.items.take(HOME_SNAPSHOT_ITEMS))
@@ -145,7 +145,7 @@ internal fun HomeViewModel.HomeUiState.asOfflineSnapshot(): HomeViewModel.HomeUi
 internal fun HomeViewModel.HomeUiState.loadingChip(chip: Chip): HomeViewModel.HomeUiState =
     pendingHomeChipContent(this, chip).copy(isLoading = true)
 
-internal fun HomeViewModel.HomeUiState.primaryHomeContentLoaded(
+    internal fun HomeViewModel.HomeUiState.primaryHomeContentLoaded(
     sections: List<HomeSection>,
     chips: List<Chip>,
     userPlaylists: List<UserPlaylist>,
@@ -161,7 +161,7 @@ internal fun HomeViewModel.HomeUiState.primaryHomeContentLoaded(
         isLoadingMore = false,
         error = null,
         isAllContentPending = selectedChip == null,
-        chips = chips,
+        chips = chips.filterPodcastChips(true),
         continuation = null,
         requestedHomeContinuations = emptySet(),
     )
@@ -267,34 +267,23 @@ class HomeViewModel(
         }.stateIn(scope, SharingStarted.Eagerly, _uiState.value)
 
     @Volatile private var cachedAllContent: HomeUiState? = null
-
     private val publishedPrimaryAllContent = MutableStateFlow<Pair<Long, HomeUiState>?>(null)
-
     private val publishedPrimaryChipContent = MutableStateFlow<Pair<Long, HomeUiState>?>(null)
-
     @Volatile private var cachedSelectedChipContent: HomeUiState? = null
-
     @Volatile private var chipContentCache: Map<HomeChipKey, HomeUiState> = emptyMap()
     private var chipUpdatedAt: Map<HomeChipKey, Long> = emptyMap()
-
     @Volatile private var lastKnownLocaleSignature: String =
         GlobalYouTube.innerTube.locale.let { "${it.hl}:${it.gl}" }
-
     @Volatile private var speedDialRecommendationItems: List<YTItem> = emptyList()
     private var paginationJob: Job? = null
     private var loadJob: Job? = null
     private val quickPicksRebuildMutex = Mutex()
-
     @Volatile private var contentLoadGeneration = 0L
-
     @Volatile private var librarySnapshotRevision = 0L
-
     @Volatile private var latestSpeedDialPins: List<SpeedDialItem> = emptyList()
-
     @Volatile private var latestSpeedDialItemMetadata: Map<String, YTItem> = emptyMap()
     private var artworkCacheRevision = 0L
     private val initialSpeedDialPins = CompletableDeferred<Unit>()
-
     private val paginationInProgress = MutableStateFlow(false)
     private var allContentReloadRequired = false
     private val chipFeedPager =
@@ -314,24 +303,18 @@ class HomeViewModel(
             },
         )
 
-    init {
+            init {
         AuthManager().restorePersistedSession()
         val restoreGeneration = contentLoadGeneration
         scope.launch {
             combine(
-                snapshotFlow { Settings.shared.useLocalHomeRecommendations },
                 database.historyChanges(),
                 database.invalidationTracker.createFlow("related_song_map"),
-            ) { useLocal, _, _ ->
-                if (useLocal) {
-                    val now = getCurrentTimeMillis()
-                    database.dao().quickPicks(now).first() to database.dao().forgottenFavorites(now).first()
-                } else {
-                    null
-                }
+            ) { _, _ ->
+                val now = getCurrentTimeMillis()
+                database.dao().quickPicks(now).first() to database.dao().forgottenFavorites(now).first()
             }.distinctUntilChanged()
                 .collectLatest {
-                    // Keep this change pending when a new load or chip selection supersedes a rebuild.
                     do {
                         _uiState.first { it.canRebuildQuickPicks() }
                     } while (!rebuildQuickPicks())
@@ -350,9 +333,7 @@ class HomeViewModel(
                         .filterNot { item ->
                             item is PlaylistItem && (item.isEditable || canonicalHomeItemId(item) in userPlaylistIds)
                         }
-                latestSpeedDialItemMetadata =
-                    restoredState.speedDialItems
-                        .associateBy { it.id }
+                latestSpeedDialItemMetadata = restoredState.speedDialItems.associateBy { it.id }
                 val restored =
                     restoredState.copy(
                         isLoading = !restoredState.hasHomeFeedContent(),
@@ -373,10 +354,9 @@ class HomeViewModel(
                     lastKnownLocaleSignature = "${locale.hl}:${locale.gl}"
                     cachedAllContent = restored
                 }
-                // The snapshot may have been written with the other
-                // recommendations mode; rebuild picks for the current setting.
                 rebuildQuickPicks()
-                scope.launch {
+
+                                scope.launch {
                     val restoredMetadata =
                         database
                             .dao()
@@ -397,14 +377,8 @@ class HomeViewModel(
                     }
                     cachedAllContent = cachedAllContent?.withLocalSongMetadata(restoredMetadata)
                     cachedSelectedChipContent = cachedSelectedChipContent?.withLocalSongMetadata(restoredMetadata)
-                    Logger.d(HOME_LOG_TAG, "cached metadata hydrated songs=${restoredMetadata.size}")
                 }
             }
-
-            Logger.d(
-                HOME_LOG_TAG,
-                "startup cache restored=${restoredState != null} elapsedMs=${cacheStart.elapsedNow().inWholeMilliseconds}",
-            )
 
             scope.launch {
                 database.speedDialDao().getAll().collect { pinned ->
@@ -429,10 +403,6 @@ class HomeViewModel(
                                     }
                                 metadata?.let { pin.id to it }
                             }.toMap()
-                    Logger.d(
-                        HOME_LOG_TAG,
-                        "speed dial metadata pins=${pinned.size} hydrated=${latestSpeedDialItemMetadata.size}",
-                    )
                     _uiState.update { state ->
                         val withPins =
                             if (shouldApplyGlobalSpeedDialPins(state.selectedChip)) {
@@ -442,9 +412,7 @@ class HomeViewModel(
                             }
                         withPins.copy(isRestoringCache = false)
                     }
-                    if (initialSpeedDialPins.complete(Unit)) {
-                        Logger.d(HOME_LOG_TAG, "startup cache ready elapsedMs=${cacheStart.elapsedNow().inWholeMilliseconds}")
-                    }
+                    initialSpeedDialPins.complete(Unit)
                     cachedAllContent =
                         cachedAllContent?.let { cached ->
                             cached.withSpeedDialPins(pinned, cached.speedDialUnpinnedItems())
@@ -462,7 +430,7 @@ class HomeViewModel(
                 }
             }
 
-            scope.launch(Dispatchers.Default) {
+                        scope.launch(Dispatchers.Default) {
                 val attemptedArtwork = mutableSetOf<String>()
                 val artworkRefreshTimes =
                     runCatching { Json.decodeFromString<Map<String, Long>>(Settings.shared.speedDialArtworkRefreshTimes) }
@@ -537,9 +505,9 @@ class HomeViewModel(
                     }
                     Settings.shared.speedDialArtworkRefreshTimes = Json.encodeToString(artworkRefreshTimes)
                 }
-            }
+                        }
 
-            scope.launch {
+                                    scope.launch {
                 var filtersNeedRefresh = false
                 var previousBlocks = homeFilterIdentity()
                 BlockedContent.version.drop(1).collectLatest {
@@ -548,7 +516,7 @@ class HomeViewModel(
                     previousBlocks = blocks
                     val currentState = _uiState.value
                     val selectedChip = currentState.selectedChip
-                    val visibleSelectedChip = selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
+                    val visibleSelectedChip = selectedChip?.takeUnless { it.isPodcastChip }
                     if (selectedChip != visibleSelectedChip) {
                         contentLoadGeneration++
                         cancelPagination()
@@ -609,7 +577,7 @@ class HomeViewModel(
                             _uiState.value = HomeUiState(isLoading = true)
                         }
                         previousSession = session
-                        val selectedChip = _uiState.value.selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
+                        val selectedChip = _uiState.value.selectedChip?.takeUnless { it.isPodcastChip }
                         loadHomeData(
                             params = selectedChip?.params,
                             browseId = selectedChip?.browseId ?: "FEmusic_home",
@@ -618,14 +586,14 @@ class HomeViewModel(
                     }
             }
 
-            scope.launch {
+                        scope.launch {
                 PlaybackNetworkStateStore.state
                     .map { it.connected }
                     .distinctUntilChanged()
                     .drop(1)
                     .collect { connected ->
                         if (connected) {
-                            val selectedChip = _uiState.value.selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
+                            val selectedChip = _uiState.value.selectedChip?.takeUnless { it.isPodcastChip }
                             loadHomeData(
                                 params = selectedChip?.params,
                                 browseId = selectedChip?.browseId ?: "FEmusic_home",
@@ -699,9 +667,9 @@ class HomeViewModel(
                     }
             }
         }
-    }
+            }
 
-    private fun loadHomeData(
+                private fun loadHomeData(
         params: String? = null,
         browseId: String = "FEmusic_home",
         isRefresh: Boolean = false,
@@ -711,7 +679,6 @@ class HomeViewModel(
         val isFiltered = isFilteredHome(params, browseId)
         val hadIncompleteAllContent = allContentReloadRequired || cachedAllContent?.isAllContentPending == true
         if (!isFiltered) allContentReloadRequired = true
-        val loadStartedAt = TimeSource.Monotonic.markNow()
         val generation = ++contentLoadGeneration
         val sessionKey = GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
         cancelPagination()
@@ -757,19 +724,6 @@ class HomeViewModel(
                                     homeRequestResult("authenticated speed dial") { authenticatedSpeedDialSections(params, browseId) }
                                 }
                             }
-                        val signedIn = AuthManager().isLoggedIn
-                        val exploreSectionsDeferred =
-                            async {
-                                homeRequestResult("explore") {
-                                    if (!isFiltered && !signedIn) {
-                                        GlobalYouTubeRepository.instance
-                                            .getHomePageData(browseId = "FEmusic_explore")
-                                            .sections
-                                    } else {
-                                        emptyList()
-                                    }
-                                }
-                            }
                         val quickPicksDeferred = async { if (isFiltered) emptyList() else database.dao().quickPicks().first() }
                         val forgottenFavoritesDeferred =
                             async { if (isFiltered) emptyList() else database.dao().forgottenFavorites().first() }
@@ -787,10 +741,11 @@ class HomeViewModel(
                                         ).first()
                                 }
                             }
+                            
                         val homePageData = homePageDataDeferred.await().getOrThrow()
                         loadedPrimaryPage = homePageData
                         primaryContinuation = homePageData.continuation
-                        val rawHomeSections = homePageData.sections.withoutRegionalCharts(signedIn)
+                        val rawHomeSections = homePageData.sections.withoutRegionalCharts(true)
                         if (generation != contentLoadGeneration ||
                             sessionKey != GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
                         ) {
@@ -809,7 +764,6 @@ class HomeViewModel(
                             userPlaylistsSnapshot = fetchUserPlaylists()
                         }
                         var userPlaylists = userPlaylistsSnapshot.playlists
-                        val chartSections = findSectionsByBrowseId(hydratedPrimarySections, "FEmusic_charts")
                         withContext(Dispatchers.Main.immediate) {
                             if (generation != contentLoadGeneration ||
                                 sessionKey != GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
@@ -824,20 +778,16 @@ class HomeViewModel(
                                             chips = homeChipsForSelection(homePageData.chips, state.selectedChip),
                                             userPlaylists = userPlaylists,
                                         ).copy(
-                                            trending = chartSections.flatMap { it.items.filterIsInstance<SongItem>() },
-                                            albumCharts = chartSections.flatMap { it.items.filterIsInstance<AlbumItem>() },
+                                            trending = emptyList(),
+                                            albumCharts = emptyList(),
                                             quickPicks = findQuickPickSongs(hydratedPrimarySections),
                                             keepListening = findSectionSongs(hydratedPrimarySections, "FEmusic_listen_again"),
                                             forgottenFavorites =
                                                 findSectionSongs(hydratedPrimarySections, "FEmusic_forgotten_favorites"),
                                             newReleases = newReleasesFrom(hydratedPrimarySections),
-                                            communityPlaylist =
-                                                findSectionsByBrowseId(hydratedPrimarySections, "FEmusic_community")
-                                                    .flatMap { it.items.filterIsInstance<PlaylistItem>() },
-                                            moodsAndGenres = findMoodsAndGenresByBrowseId(hydratedPrimarySections),
-                                            podcasts =
-                                                findSectionsByBrowseId(hydratedPrimarySections, "FEmusic_immersive")
-                                                    .flatMap { it.items.filterIsInstance<PodcastItem>() },
+                                            communityPlaylist = emptyList(),
+                                            moodsAndGenres = emptyList(),
+                                            podcasts = emptyList(),
                                             similarRecommendations = findSimilarRecommendations(hydratedPrimarySections),
                                             recapPlaylists =
                                                 findSectionsByBrowseId(hydratedPrimarySections, "FEmusic_listening_review")
@@ -863,20 +813,6 @@ class HomeViewModel(
                         }
                         if (generation != contentLoadGeneration) return@supervisorScope
                         primaryContentPublished = true
-                        Logger.d(
-                            HOME_LOG_TAG,
-                            "primary home content published elapsedMs=${loadStartedAt.elapsedNow().inWholeMilliseconds}",
-                        )
-                        val exploreSections = exploreSectionsDeferred.await().getOrDefault(emptyList())
-                        val youtubeMusicEditorialPlaylists =
-                            (
-                                findSectionsByBrowseId(exploreSections, "FEmusic_community")
-                                    .flatMap { it.items.filterIsInstance<PlaylistItem>() }
-                                    .ifEmpty {
-                                        findSectionsByBrowseId(homePageData.sections, "FEmusic_community")
-                                            .flatMap { it.items.filterIsInstance<PlaylistItem>() }
-                                    }
-                            ).distinctBy { it.id }
                         val localQuickPicks = quickPicksDeferred.await().map { it.toSongItem() }
                         val localForgottenFavorites = forgottenFavoritesDeferred.await().map { it.toSongItem() }
                         val localKeepListening = keepListeningDeferred.await().map { it.toSongItem() }
@@ -891,7 +827,7 @@ class HomeViewModel(
                             authenticatedSpeedDialSectionsDeferred.await().getOrDefault(emptyList()).ifEmpty { rawHomeSections }
                         val localSongMetadata =
                             loadLocalSongMetadata(
-                                sections = rawHomeSections + exploreSections + rawSpeedDialSections,
+                                sections = rawHomeSections + rawSpeedDialSections,
                                 fallbackSongs = localQuickPicks + localForgottenFavorites + localKeepListening,
                             )
                         if (generation != contentLoadGeneration ||
@@ -900,13 +836,7 @@ class HomeViewModel(
                             return@supervisorScope
                         }
                         val homeSections = rawHomeSections.withLocalSongMetadata(localSongMetadata)
-                        val discoverySections =
-                            exploreSections
-                                .withLocalSongMetadata(localSongMetadata)
-                                .withoutNonMusicalVideos()
-                        val rawCombined =
-                            (homeSections + discoverySections)
-                                .withoutNonMusicalVideos()
+                        val rawCombined = homeSections.withoutNonMusicalVideos()
                         val userPlaylistIds = userPlaylists.map { it.id.removePrefix("VL") }.toSet()
                         val sections = mergeAndDeduplicateHomeSections(rawCombined, userPlaylistIds)
 
@@ -916,35 +846,24 @@ class HomeViewModel(
                         val apiForgottenFavorites = findSectionSongs(sections, "FEmusic_forgotten_favorites")
 
                         val quickPicks =
-                            if (Settings.shared.useLocalHomeRecommendations && !isFiltered) {
+                            if (!isFiltered) {
                                 classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
                             } else {
                                 personalizedSection(apiQuickPicks, localQuickPicks, isFiltered)
                             }.filterNot { canonicalHomeItemId(it) in heardInShortsIds }
                                 .distinctBy(::canonicalHomeItemId)
                         val keepListening =
-                            personalizedSection(
-                                apiKeepListening,
-                                localKeepListening,
-                                isFiltered,
-                            ).distinctBy(::canonicalHomeItemId)
+                            (localKeepListening + apiKeepListening)
+                                .distinctBy(::canonicalHomeItemId)
                         val forgottenFavorites =
-                            personalizedSection(
-                                apiForgottenFavorites,
-                                localForgottenFavorites,
-                                isFiltered,
-                            ).distinctBy(::canonicalHomeItemId)
+                            (localForgottenFavorites + apiForgottenFavorites)
+                                .distinctBy(::canonicalHomeItemId)
 
-                        val speedDialSections =
+                                                        val speedDialSections =
                             rawSpeedDialSections
                                 .withLocalSongMetadata(localSongMetadata)
                                 .withoutNonMusicalVideos()
                                 .filterNot { it.isLibrarySection(userPlaylistIds) }
-                        Logger.d(
-                            HOME_LOG_TAG,
-                            "metadata merge localSongs=${localSongMetadata.size} homeSections=${homeSections.size} " +
-                                "speedDialSections=${speedDialSections.size}",
-                        )
                         val speedDialRecommendations =
                             if (isFiltered) {
                                 emptyList()
@@ -974,42 +893,32 @@ class HomeViewModel(
                         }
                         if (!isFiltered) speedDialRecommendationItems = speedDialRecommendations
 
-                        val loadingMoods = sections.needsHomeMoodsFallback(signedIn, isFiltered, homePageData.continuation)
-                        val loadedState =
+                                                val loadedState =
                             _uiState.value.copy(
                                 contentLocaleSignature = currentContentLocaleSignature(),
                                 sessionKey = sessionKey,
                                 data = sections,
-                                discoverySections = discoverySections,
+                                discoverySections = emptyList(),
                                 isLoading = false,
                                 isRefreshing = false,
                                 isRevalidating = false,
                                 isContentLoading = false,
                                 isAllContentPending = isFiltered && _uiState.value.isAllContentPending,
-                                isLoadingMore = loadingMoods,
-                                chips = homeChipsForSelection(homePageData.chips, _uiState.value.selectedChip),
+                                isLoadingMore = false,
+                                chips = homeChipsForSelection(homePageData.chips, _uiState.value.selectedChip).filterPodcastChips(true),
                                 continuation = homePageData.continuation,
                                 requestedHomeContinuations = emptySet(),
-                                trending =
-                                    findSectionsByBrowseId(sections, "FEmusic_charts")
-                                        .flatMap { it.items.filterIsInstance<SongItem>() }
-                                        .distinctBy(::canonicalHomeItemId),
-                                albumCharts =
-                                    findSectionsByBrowseId(sections, "FEmusic_charts")
-                                        .flatMap { it.items.filterIsInstance<AlbumItem>() }
-                                        .distinctBy(::canonicalHomeItemId),
+                                trending = emptyList(),
+                                albumCharts = emptyList(),
                                 quickPicks = quickPicks,
                                 newReleases = newReleasesFrom(sections).distinctBy(::canonicalHomeItemId),
                                 keepListening = keepListening,
                                 forgottenFavorites = forgottenFavorites,
                                 speedDialItems = speedDialItems.distinctBy(::canonicalHomeItemId),
                                 speedDialPinnedIds = if (isFiltered) emptyList() else localSpeedDial.map { it.id },
-                                communityPlaylist = youtubeMusicEditorialPlaylists.distinctBy(::canonicalHomeItemId),
-                                moodsAndGenres = findMoodsAndGenresByBrowseId(sections),
-                                podcasts =
-                                    findSectionsByBrowseId(sections, "FEmusic_immersive")
-                                        .flatMap { it.items.filterIsInstance<PodcastItem>() }
-                                        .distinctBy(::canonicalHomeItemId),
+                                communityPlaylist = emptyList(),
+                                moodsAndGenres = emptyList(),
+                                podcasts = emptyList(),
                                 similarRecommendations = findSimilarRecommendations(sections),
                                 recapPlaylists =
                                     findSectionsByBrowseId(sections, "FEmusic_listening_review")
@@ -1019,43 +928,35 @@ class HomeViewModel(
                                 sections = uncategorizedHomeSections(sections),
                                 recentlyPlayed = emptyList(),
                             )
-                        try {
-                            quickPicksRebuildMutex.withLock {
-                                if (generation != contentLoadGeneration ||
-                                    sessionKey != GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
-                                ) {
-                                    return@supervisorScope
-                                }
-                                if (!isCurrentHomeLibraryRevision(userPlaylistsSnapshot.revision, librarySnapshotRevision)) {
-                                    throw HomeLibraryRevisionChangedException()
-                                }
-                                if (isFiltered) cachedSelectedChipContent = null
-                                if (loadingMoods) paginationInProgress.value = true
-                                val publishedState = loadedState.copy(speedDialSurprisePinned = _uiState.value.speedDialSurprisePinned)
-                                _uiState.value = publishedState.withoutBlockedContent()
-                                primaryContentSnapshot = publishedState
-                                if (isFiltered) {
-                                    cachedSelectedChipContent = publishedState
-                                    publishedState.selectedChip?.let { chip ->
-                                        cacheChipContent(chip, publishedState)
-                                    }
-                                    publishedPrimaryChipContent.update { it?.takeUnless { primary -> primary.first == generation } }
-                                } else {
-                                    allContentReloadRequired = false
-                                    cacheAllContentState(publishedState)
-                                    publishedPrimaryAllContent.value = null
-                                    publishedPrimaryChipContent.value = null
-                                }
-                                saveLastHomePage(publishedState)
+
+
+                                                    quickPicksRebuildMutex.withLock {
+                            if (generation != contentLoadGeneration ||
+                                sessionKey != GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
+                            ) {
+                                return@supervisorScope
                             }
-                            if (!isFiltered) appendMissingMainFeedMoods(generation)
-                        } finally {
-                            if (loadingMoods && generation == contentLoadGeneration) {
-                                paginationInProgress.value = false
-                                _uiState.update { it.copy(isLoadingMore = false) }
+                            if (!isCurrentHomeLibraryRevision(userPlaylistsSnapshot.revision, librarySnapshotRevision)) {
+                                throw HomeLibraryRevisionChangedException()
                             }
+                            if (isFiltered) cachedSelectedChipContent = null
+                            val publishedState = loadedState.copy(speedDialSurprisePinned = _uiState.value.speedDialSurprisePinned)
+                            _uiState.value = publishedState.withoutBlockedContent()
+                            primaryContentSnapshot = publishedState
+                            if (isFiltered) {
+                                cachedSelectedChipContent = publishedState
+                                publishedState.selectedChip?.let { chip ->
+                                    cacheChipContent(chip, publishedState)
+                                }
+                                publishedPrimaryChipContent.update { it?.takeUnless { primary -> primary.first == generation } }
+                            } else {
+                                allContentReloadRequired = false
+                                cacheAllContentState(publishedState)
+                                publishedPrimaryAllContent.value = null
+                                publishedPrimaryChipContent.value = null
+                            }
+                            saveLastHomePage(publishedState)
                         }
-                        if (!isFiltered) preloadMoreSections()
                     } catch (e: CancellationException) {
                         throw e
                     } catch (e: HomeLibraryRevisionChangedException) {
@@ -1069,7 +970,8 @@ class HomeViewModel(
                                 primaryPageOverride = loadedPrimaryPage,
                             )
                         }
-                    } catch (e: Exception) {
+
+                                            } catch (e: Exception) {
                         val errorMessage = e.toYouTubeRequestError()
                         quickPicksRebuildMutex.withLock {
                             if (generation != contentLoadGeneration ||
@@ -1186,8 +1088,7 @@ class HomeViewModel(
                     }
                 }
             }
-    }
-
+                }
     fun loadMoreSections() {
         val continuation = _uiState.value.continuation
         if (!paginationInProgress.compareAndSet(false, true)) return
@@ -1235,7 +1136,6 @@ class HomeViewModel(
                             _uiState.value = merged.withoutBlockedContent().copy(isLoadingMore = true)
                         }
                     }
-                    appendMissingMainFeedMoods(generation)
                 } catch (error: CancellationException) {
                     throw error
                 } catch (_: Exception) {
@@ -1296,90 +1196,11 @@ class HomeViewModel(
             }
     }
 
-    private suspend fun prepareChipSections(sections: List<HomeSection>): List<HomeSection> =
+        private suspend fun prepareChipSections(sections: List<HomeSection>): List<HomeSection> =
         sections
             .withLocalSongMetadata(loadLocalSongMetadata(sections))
-            .withoutRegionalCharts(AuthManager().isLoggedIn)
+            .withoutRegionalCharts(true)
             .withoutNonMusicalVideos()
-
-    private fun preloadMoreSections() {
-        val selectedChip = _uiState.value.selectedChip
-        if (isFilteredHome(selectedChip?.params, selectedChip?.browseId ?: "FEmusic_home")) return
-        if (!paginationInProgress.compareAndSet(false, true)) return
-        val generation = contentLoadGeneration
-        val continuation =
-            _uiState.value.continuation ?: run {
-                paginationInProgress.value = false
-                return
-            }
-        paginationJob?.cancel()
-        _uiState.update { it.copy(isLoadingMore = true) }
-        paginationJob =
-            scope.launch(Dispatchers.Default) {
-                try {
-                    val (newSections, nextContinuation) =
-                        GlobalYouTubeRepository.instance.getHomeSectionsContinuation(continuation)
-                    if (generation != contentLoadGeneration || _uiState.value.continuation != continuation) return@launch
-                    val pageMetadata = loadLocalSongMetadata(newSections)
-                    if (generation != contentLoadGeneration || _uiState.value.continuation != continuation) return@launch
-                    val hydratedNewSections = newSections.withLocalSongMetadata(pageMetadata)
-                    quickPicksRebuildMutex.withLock {
-                        if (generation != contentLoadGeneration || _uiState.value.continuation != continuation) return@launch
-                        val merged =
-                            (cachedAllContent ?: _uiState.value).withMergedSections(
-                                hydratedNewSections,
-                                nextContinuation,
-                                consumedContinuation = continuation,
-                            )
-                        cacheAllContentState(merged)
-                        _uiState.value = merged.withoutBlockedContent().copy(isLoadingMore = true)
-                    }
-                    appendMissingMainFeedMoods(generation)
-                } catch (error: CancellationException) {
-                    throw error
-                } catch (_: Exception) {
-                } finally {
-                    if (generation == contentLoadGeneration) {
-                        paginationInProgress.value = false
-                        _uiState.update { it.copy(isLoadingMore = false) }
-                    }
-                }
-            }
-    }
-
-    private suspend fun appendMissingMainFeedMoods(generation: Long) {
-        val chip = _uiState.value.selectedChip
-        if (generation != contentLoadGeneration || isFilteredHome(chip?.params, chip?.browseId ?: "FEmusic_home")) return
-        val state = cachedAllContent ?: _uiState.value
-        val sections = state.data.orEmpty()
-        val sessionKey = GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
-        val completed =
-            sections.appendMissingHomeMoods(
-                signedIn = AuthManager().isLoggedIn,
-                isFiltered = isFilteredHome(state.selectedChip?.params, state.selectedChip?.browseId ?: "FEmusic_home"),
-                continuation = state.continuation,
-                loadExplore = { GlobalYouTubeRepository.instance.getHomePageData(browseId = "FEmusic_explore").sections },
-            )
-        val moods = completed.drop(sections.size)
-        if (moods.isEmpty() || generation != contentLoadGeneration ||
-            sessionKey != GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
-        ) {
-            return
-        }
-        quickPicksRebuildMutex.withLock {
-            if (generation != contentLoadGeneration ||
-                sessionKey != GlobalYouTube.innerTube.sessionSnapshot().homeCacheSessionKey()
-            ) {
-                return
-            }
-            val latest = cachedAllContent ?: _uiState.value
-            if (latest.continuation != null || latest.data.orEmpty().any(HomeSection::isMoodAndGenresSection)) return
-            val merged = latest.withMergedSections(moods, null)
-            cacheAllContentState(merged)
-            _uiState.value = merged.withoutBlockedContent().copy(isLoadingMore = _uiState.value.isLoadingMore)
-            saveLastHomePage(merged)
-        }
-    }
 
     private fun HomeUiState.canRebuildQuickPicks(): Boolean =
         !isLoading && !isRefreshing && !isRevalidating && !isContentLoading && !isAllContentPending && !isLoadingMore
@@ -1391,8 +1212,6 @@ class HomeViewModel(
             if (!state.canRebuildQuickPicks()) return@withLock false
             val selectedChip = state.selectedChip
             val isFiltered = isFilteredHome(selectedChip?.params, selectedChip?.browseId ?: "FEmusic_home")
-            // A restored startup snapshot keeps quickPicks separately and may lack
-            // the API shelf; fall back to the current picks so they are not lost.
             val dataSections = state.data.orEmpty()
             val heardInShortsIds = (dataSections + state.sections + state.chipFeeds.flatMap { it.sections }).heardInShortsItemIds()
             val apiQuickPicks =
@@ -1411,7 +1230,7 @@ class HomeViewModel(
                     .first()
                     .map { it.toSongItem() }
             val quickPicks =
-                if (Settings.shared.useLocalHomeRecommendations && !isFiltered) {
+                if (!isFiltered) {
                     classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
                 } else {
                     personalizedSection(apiQuickPicks, localQuickPicks, isFiltered)
@@ -1431,8 +1250,6 @@ class HomeViewModel(
                     current
                 }
             }
-            // Mirror the rebuild into the caches and the persisted snapshot so
-            // pagination and chip round trips keep the rebuilt picks.
             val updated = _uiState.value
             if (generation != contentLoadGeneration || !updated.canRebuildQuickPicks() ||
                 updated.selectedChip != selectedChip || updated.quickPicks != publishedQuickPicks
@@ -1452,8 +1269,6 @@ class HomeViewModel(
             true
         }
 
-    // The mode change applies to the cached All feed too; rebuild its picks so
-    // returning to All does not restore the previous mode's selection.
     private fun rebuildCachedAllQuickPicks(
         localQuickPicks: List<SongItem>,
         localForgottenFavorites: List<SongItem>,
@@ -1465,17 +1280,15 @@ class HomeViewModel(
             findQuickPickSongs(dataSections)
                 .ifEmpty { cached.quickPicks.filterNot { canonicalHomeItemId(it) in heardInShortsIds } }
         val quickPicks =
-            if (Settings.shared.useLocalHomeRecommendations) {
-                classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds).ifEmpty { apiQuickPicks }
-            } else {
-                personalizedSection(apiQuickPicks, localQuickPicks, isFiltered = false)
-            }.filterNot { canonicalHomeItemId(it) in heardInShortsIds }
+            classicQuickPicks(localQuickPicks, localForgottenFavorites, heardInShortsIds)
+                .ifEmpty { apiQuickPicks }
+                .filterNot { canonicalHomeItemId(it) in heardInShortsIds }
                 .distinctBy(::canonicalHomeItemId)
         cachedAllContent =
             cached.copy(quickPicks = BlockedContent.filterSongs(quickPicks, BlockedContent.snapshot()))
     }
 
-    private fun HomeUiState.withMergedSections(
+        private fun HomeUiState.withMergedSections(
         newSections: List<HomeSection>,
         nextContinuation: String?,
         consumedContinuation: String? = null,
@@ -1484,7 +1297,7 @@ class HomeViewModel(
         val userPlaylistIds = userPlaylists.map { it.id.removePrefix("VL") }.toSet()
         val allSections =
             mergeAndDeduplicateHomeSections(
-                data.orEmpty() + newSections.withoutRegionalCharts(AuthManager().isLoggedIn).withoutNonMusicalVideos(),
+                data.orEmpty() + newSections.withoutRegionalCharts(true).withoutNonMusicalVideos(),
                 userPlaylistIds,
             )
         val heardInShortsIds = allSections.heardInShortsItemIds()
@@ -1498,14 +1311,8 @@ class HomeViewModel(
             requestedHomeContinuations = requested,
             sections = uncategorizedHomeSections(allSections),
             similarRecommendations = findSimilarRecommendations(allSections),
-            trending =
-                findSectionsByBrowseId(allSections, "FEmusic_charts")
-                    .flatMap { it.items.filterIsInstance<SongItem>() }
-                    .distinctBy(::canonicalHomeItemId),
-            albumCharts =
-                findSectionsByBrowseId(allSections, "FEmusic_charts")
-                    .flatMap { it.items.filterIsInstance<AlbumItem>() }
-                    .distinctBy(::canonicalHomeItemId),
+            trending = emptyList(),
+            albumCharts = emptyList(),
             quickPicks =
                 if (isFilteredHome(selectedChip?.params, selectedChip?.browseId ?: "FEmusic_home")) {
                     apiQuickPicks.ifEmpty { quickPicks }
@@ -1516,11 +1323,8 @@ class HomeViewModel(
             newReleases = newReleasesFrom(allSections).distinctBy(::canonicalHomeItemId),
             keepListening = apiKeepListening.ifEmpty { keepListening }.distinctBy(::canonicalHomeItemId),
             forgottenFavorites = apiForgottenFavorites.ifEmpty { forgottenFavorites }.distinctBy(::canonicalHomeItemId),
-            moodsAndGenres = findMoodsAndGenresByBrowseId(allSections),
-            podcasts =
-                findSectionsByBrowseId(allSections, "FEmusic_immersive")
-                    .flatMap { it.items.filterIsInstance<PodcastItem>() }
-                    .distinctBy(::canonicalHomeItemId),
+            moodsAndGenres = emptyList(),
+            podcasts = emptyList(),
             recapPlaylists =
                 findSectionsByBrowseId(allSections, "FEmusic_listening_review")
                     .flatMap { it.items.filterIsInstance<PlaylistItem>() }
@@ -1558,11 +1362,6 @@ class HomeViewModel(
                 .filter(String::isNotBlank)
                 .distinct()
         val storedSongs = database.dao().getSongsByIds(sectionSongIds).map(Song::toSongItem)
-        Logger.d(
-            HOME_LOG_TAG,
-            "metadata lookup sectionSongs=${sectionSongIds.size} stored=${storedSongs.size} " +
-                "fallback=${fallbackSongs.size}",
-        )
         return (fallbackSongs + storedSongs).associateBy(SongItem::id)
     }
 
@@ -1575,7 +1374,7 @@ class HomeViewModel(
     private fun HomeUiState.withLocalSongMetadata(localSongs: Map<String, SongItem>): HomeUiState =
         copy(
             data = data?.withLocalSongMetadata(localSongs),
-            trending = trending.map { it.withFallbackMetadata(localSongs[it.id]) },
+            trending = emptyList(),
             quickPicks = quickPicks.map { it.withFallbackMetadata(localSongs[it.id]) },
             keepListening = keepListening.map { it.withFallbackMetadata(localSongs[it.id]) },
             forgottenFavorites = forgottenFavorites.map { it.withFallbackMetadata(localSongs[it.id]) },
@@ -1590,11 +1389,22 @@ class HomeViewModel(
 
     private fun List<HomeSection>.withoutNonMusicalVideos(): List<HomeSection> =
         mapNotNull { section ->
-            val filtered = section.items.filterNot { it is SongItem && it.isNonMusicalVideo }
+            if (section.browseId?.startsWith("FEmusic_immersive") == true ||
+                section.browseId?.startsWith("FEmusic_library_non_music_audio") == true ||
+                section.browseId?.startsWith("FEmusic_library_podcast") == true
+            ) {
+                return@mapNotNull null
+            }
+            val filtered =
+                section.items.filterNot { item ->
+                    item is PodcastItem ||
+                        item is EpisodeItem ||
+                        (item is SongItem && (item.isNonMusicalVideo || item.isPodcast))
+                }
             section.copy(items = filtered).takeIf { filtered.isNotEmpty() }
         }
 
-    private suspend fun fetchUserPlaylists(): HomeUserPlaylistSnapshot {
+            private suspend fun fetchUserPlaylists(): HomeUserPlaylistSnapshot {
         while (true) {
             val revision = librarySnapshotRevision
             val playlists = readUserPlaylists()
@@ -1654,7 +1464,7 @@ class HomeViewModel(
 
     fun refresh(onComplete: () -> Unit) {
         chipContentCache = emptyMap()
-        val selectedChip = _uiState.value.selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
+        val selectedChip = _uiState.value.selectedChip?.takeUnless { it.isPodcastChip }
         loadHomeData(
             params = selectedChip?.params,
             browseId = selectedChip?.browseId ?: "FEmusic_home",
@@ -1670,14 +1480,13 @@ class HomeViewModel(
         cachedSelectedChipContent = null
         chipContentCache = emptyMap()
         Settings.shared.lastHomePageJson = ""
-        val selectedChip = _uiState.value.selectedChip?.takeUnless { Settings.shared.hidePodcasts && it.isPodcastChip }
+        val selectedChip = _uiState.value.selectedChip?.takeUnless { it.isPodcastChip }
         loadHomeData(
             params = selectedChip?.params,
             browseId = selectedChip?.browseId ?: "FEmusic_home",
             isRefresh = true,
         )
     }
-
     private fun restoreAllContent() {
         cachedSelectedChipContent = null
         contentLoadGeneration++
@@ -1735,7 +1544,7 @@ class HomeViewModel(
     }
 
     fun toggleChip(chip: Chip?) {
-        if (chip?.isPodcastChip == true && Settings.shared.hidePodcasts) return
+        if (chip?.isPodcastChip == true) return
         val currentState = _uiState.value
         val currentChip = currentState.selectedChip
         val pendingChip = publishedPrimaryChipContent.value?.takeIf { it.first == contentLoadGeneration }?.second
@@ -1781,7 +1590,7 @@ class HomeViewModel(
                 cachedChipContent
                     .copy(
                         selectedChip = chip,
-                        chips = homeChipsForSelection(cachedChipContent.chips, chip),
+                        chips = homeChipsForSelection(cachedChipContent.chips, chip).filterPodcastChips(true),
                         isLoading = false,
                         isRefreshing = false,
                         isRevalidating = false,
@@ -1801,7 +1610,8 @@ class HomeViewModel(
         )
     }
 
-    private fun cacheChipContent(
+    
+        private fun cacheChipContent(
         chip: Chip,
         state: HomeUiState,
         markFresh: Boolean = true,
@@ -1876,7 +1686,7 @@ class HomeViewModel(
         saveLastHomePage(homeContentForCurrentSelection(_uiState.value, cachedAllContent, cachedSelectedChipContent))
     }
 
-    private fun loadLastHomePage(): HomeUiState? {
+        private fun loadLastHomePage(): HomeUiState? {
         val saved = Settings.shared.lastHomePageJson
         if (saved.isBlank()) return null
         return try {
@@ -1890,7 +1700,7 @@ class HomeViewModel(
                     )
                 }?.startupSnapshot()
                 ?.normalizeCachedSections()
-                ?.let { it.copy(chips = homeChipsForSelection(it.chips, it.selectedChip)) }
+                ?.let { it.copy(chips = homeChipsForSelection(it.chips, it.selectedChip).filterPodcastChips(true)) }
         } catch (_: Exception) {
             null
         }
@@ -1903,25 +1713,14 @@ class HomeViewModel(
         val apiKeepListening = findSectionSongs(cachedSections, "FEmusic_listen_again")
         val apiForgottenFavorites = findSectionSongs(cachedSections, "FEmusic_forgotten_favorites")
         return copy(
-            trending =
-                findSectionsByBrowseId(cachedSections, "FEmusic_charts")
-                    .flatMap { it.items.filterIsInstance<SongItem>() }
-                    .ifEmpty { trending },
-            albumCharts =
-                findSectionsByBrowseId(cachedSections, "FEmusic_charts")
-                    .flatMap { it.items.filterIsInstance<AlbumItem>() }
-                    .distinctBy { it.id }
-                    .ifEmpty { albumCharts },
-            quickPicks =
-                preferredQuickPicks(apiQuickPicks, quickPicks, heardInShortsIds),
+            trending = emptyList(),
+            albumCharts = emptyList(),
+            quickPicks = preferredQuickPicks(apiQuickPicks, quickPicks, heardInShortsIds),
             newReleases = newReleasesFrom(cachedSections).ifEmpty { newReleases },
             keepListening = apiKeepListening.ifEmpty { keepListening },
             forgottenFavorites = apiForgottenFavorites.ifEmpty { forgottenFavorites },
-            moodsAndGenres = findMoodsAndGenresByBrowseId(cachedSections).ifEmpty { moodsAndGenres },
-            podcasts =
-                findSectionsByBrowseId(cachedSections, "FEmusic_immersive")
-                    .flatMap { it.items.filterIsInstance<PodcastItem>() }
-                    .ifEmpty { podcasts },
+            moodsAndGenres = emptyList(),
+            podcasts = emptyList(),
             similarRecommendations = findSimilarRecommendations(cachedSections).ifEmpty { similarRecommendations },
             recapPlaylists =
                 findSectionsByBrowseId(cachedSections, "FEmusic_listening_review")
@@ -1949,7 +1748,7 @@ class HomeViewModel(
         }
     }
 
-    private suspend fun authenticatedSpeedDialSections(
+        private suspend fun authenticatedSpeedDialSections(
         params: String?,
         browseId: String,
     ): List<HomeSection> {
@@ -2022,16 +1821,6 @@ class HomeViewModel(
             .filterIsInstance<AlbumItem>()
             .distinctBy(::canonicalHomeItemId)
 
-    private fun findMoodsAndGenresByBrowseId(sections: List<HomeSection>): List<Genre> {
-        val genreSections = sections.filter(HomeSection::isMoodAndGenresSection)
-        return genreSections
-            .flatMap { section ->
-                section.items.filterIsInstance<BrowseItem>().map { item ->
-                    Genre(item.title, item.id, item.thumbnail, item.params)
-                }
-            }.distinctBy { it.id to it.params }
-    }
-
     private fun findSimilarRecommendations(sections: List<HomeSection>): List<SimilarRecommendation> =
         sections
             .filter { section -> section.browseId?.startsWith("FEmusic_similar") == true }
@@ -2042,7 +1831,7 @@ class HomeViewModel(
                 SimilarRecommendation(source, items, section.browseId, section.params, section.subtitle)
             }
 
-    @Serializable
+                @Serializable
     data class HomeUiState(
         @Transient val isRestoringCache: Boolean = false,
         val data: List<HomeSection>? = null,
@@ -2086,7 +1875,6 @@ class HomeViewModel(
         fun loadedHomeSongs(): List<SongItem> =
             buildList {
                 addAll(quickPicks)
-                addAll(trending)
                 addAll(keepListening)
                 addAll(forgottenFavorites)
                 addAll(sections.flatMap(HomeSection::items))
@@ -2096,7 +1884,6 @@ class HomeViewModel(
             }.mapNotNull { item ->
                 when (item) {
                     is SongItem -> item
-                    is EpisodeItem -> item.toSongItem()
                     else -> null
                 }
             }.filterNot { it.isNonMusicalVideo || it.isPodcast }
@@ -2110,11 +1897,10 @@ class HomeViewModel(
         fun hasNoHomeContent(): Boolean = !hasHomeFeedContent()
 
         fun hasHomeFeedContent(): Boolean =
-            trending.isNotEmpty() || albumCharts.isNotEmpty() ||
-                data.orEmpty().any { it.items.isNotEmpty() } || discoverySections.any { it.items.isNotEmpty() } ||
+            data.orEmpty().any { it.items.isNotEmpty() } ||
                 quickPicks.isNotEmpty() || speedDialItems.isNotEmpty() || newReleases.isNotEmpty() ||
-                keepListening.isNotEmpty() || forgottenFavorites.isNotEmpty() || communityPlaylist.isNotEmpty() ||
-                moodsAndGenres.isNotEmpty() || recapPlaylists.isNotEmpty() || podcasts.isNotEmpty() ||
+                keepListening.isNotEmpty() || forgottenFavorites.isNotEmpty() ||
+                recapPlaylists.isNotEmpty() ||
                 similarRecommendations.any { it.items.isNotEmpty() } || sections.any { it.items.isNotEmpty() } ||
                 chipFeeds.any { feed -> feed.sections.any { it.items.isNotEmpty() } }
     }
@@ -2165,7 +1951,7 @@ internal fun pendingHomeChipContent(
 ): HomeViewModel.HomeUiState =
     HomeViewModel.HomeUiState(
         selectedChip = chip,
-        chips = homeChipsForSelection(currentState.chips, chip),
+        chips = homeChipsForSelection(currentState.chips, chip).filterPodcastChips(true),
         contentLocaleSignature = currentState.contentLocaleSignature,
         userPlaylists = currentState.userPlaylists,
         isContentLoading = true,
@@ -2308,9 +2094,7 @@ internal fun homeChipSnapshotWithRecoveredContinuation(
     selectedChipSnapshot: HomeViewModel.HomeUiState,
     primaryFailureSnapshot: HomeViewModel.HomeUiState?,
 ): HomeViewModel.HomeUiState =
-    if (primaryFailureSnapshot ==
-        null
-    ) {
+    if (primaryFailureSnapshot == null) {
         selectedChipSnapshot
     } else {
         selectedChipSnapshot.copy(continuation = primaryFailureSnapshot.continuation)
@@ -2376,22 +2160,22 @@ internal fun HomeViewModel.HomeUiState.withCurrentHomeLoadState(currentState: Ho
         isAllContentPending = currentState.isAllContentPending,
     )
 
-internal fun HomeViewModel.HomeUiState.withoutBlockedContent(): HomeViewModel.HomeUiState {
+    internal fun HomeViewModel.HomeUiState.withoutBlockedContent(): HomeViewModel.HomeUiState {
     val snapshot = BlockedContent.snapshot()
     return copy(
         data = data?.let { BlockedContent.filterSections(it, snapshot) },
-        discoverySections = BlockedContent.filterSections(discoverySections, snapshot),
-        chips = chips.filterPodcastChips(Settings.shared.hidePodcasts),
-        trending = BlockedContent.filterSongs(trending, snapshot),
-        albumCharts = BlockedContent.filterItems(albumCharts, snapshot).filterIsInstance<AlbumItem>(),
+        discoverySections = emptyList(),
+        chips = chips.filterPodcastChips(true),
+        trending = emptyList(),
+        albumCharts = emptyList(),
         quickPicks = BlockedContent.filterSongs(quickPicks, snapshot),
         speedDialItems = BlockedContent.filterItems(speedDialItems, snapshot),
         newReleases = BlockedContent.filterItems(newReleases, snapshot).filterIsInstance<AlbumItem>(),
         keepListening = BlockedContent.filterSongs(keepListening, snapshot),
         forgottenFavorites = BlockedContent.filterSongs(forgottenFavorites, snapshot),
-        communityPlaylist = BlockedContent.filterItems(communityPlaylist, snapshot).filterIsInstance<PlaylistItem>(),
+        communityPlaylist = emptyList(),
         recapPlaylists = BlockedContent.filterItems(recapPlaylists, snapshot).filterIsInstance<PlaylistItem>(),
-        podcasts = BlockedContent.filterItems(podcasts, snapshot).filterIsInstance<PodcastItem>(),
+        podcasts = emptyList(),
         similarRecommendations =
             similarRecommendations.mapNotNull { recommendation ->
                 val items = BlockedContent.filterItems(recommendation.items, snapshot)
@@ -2404,16 +2188,16 @@ internal fun HomeViewModel.HomeUiState.withoutBlockedContent(): HomeViewModel.Ho
         sections = BlockedContent.filterSections(sections.withLibraryMusicAlbumsOnly(), snapshot),
         chipFeeds =
             chipFeeds.map { feed ->
-                if (Settings.shared.hidePodcasts && feed.chip.isPodcastChip) {
+                if (feed.chip.isPodcastChip) {
                     feed.copy(sections = emptyList(), continuation = null)
                 } else {
                     feed.copy(sections = BlockedContent.filterSections(feed.sections.withLibraryMusicAlbumsOnly(), snapshot))
                 }
             },
     )
-}
+    }
 
-internal fun SongItem.withUpdatedMetadata(updated: SongItem): SongItem =
+    internal fun SongItem.withUpdatedMetadata(updated: SongItem): SongItem =
     if (id != updated.id) {
         this
     } else {
@@ -2449,8 +2233,8 @@ private fun List<HomeSection>.withUpdatedSongSections(updated: SongItem): List<H
 internal fun HomeViewModel.HomeUiState.withUpdatedSongMetadata(updated: SongItem): HomeViewModel.HomeUiState =
     copy(
         data = data?.withUpdatedSongSections(updated),
-        discoverySections = discoverySections.withUpdatedSongSections(updated),
-        trending = trending.map { it.withUpdatedMetadata(updated) },
+        discoverySections = emptyList(),
+        trending = emptyList(),
         quickPicks = quickPicks.map { it.withUpdatedMetadata(updated) },
         speedDialItems = speedDialItems.withUpdatedSongItems(updated),
         keepListening = keepListening.map { it.withUpdatedMetadata(updated) },
@@ -2463,6 +2247,7 @@ internal fun HomeViewModel.HomeUiState.withUpdatedSongMetadata(updated: SongItem
         sections = sections.withUpdatedSongSections(updated),
         chipFeeds = chipFeeds.map { it.copy(sections = it.sections.withUpdatedSongSections(updated)) },
     )
+
 
 internal data class HomeSessionIdentity(
     val cookie: String?,
@@ -2506,12 +2291,10 @@ internal fun HomeSection.isMoodAndGenresSection(): Boolean =
 internal fun List<HomeSection>.withLibraryMusicAlbumsOnly(savedAlbumIds: Set<String>? = null): List<HomeSection> =
     mapNotNull { section ->
         if (section.browseId?.startsWith("FEmusic_library") == true) {
-            val isPodcastShelf =
-                section.browseId.startsWith("FEmusic_library_non_music_audio") || section.browseId.startsWith("FEmusic_library_podcast")
-            val items =
-                section.items.filter {
-                    if (isPodcastShelf) it.isPodcast else it is AlbumItem && (savedAlbumIds == null || it.id in savedAlbumIds)
-                }
+            if (section.browseId.startsWith("FEmusic_library_non_music_audio") || section.browseId.startsWith("FEmusic_library_podcast")) {
+                return@mapNotNull null
+            }
+            val items = section.items.filter { it is AlbumItem && (savedAlbumIds == null || it.id in savedAlbumIds) }
             section.copy(items = items).takeIf { items.isNotEmpty() }
         } else {
             section
@@ -2520,45 +2303,22 @@ internal fun List<HomeSection>.withLibraryMusicAlbumsOnly(savedAlbumIds: Set<Str
 
 fun uncategorizedHomeSections(sections: List<HomeSection>): List<HomeSection> =
     sections.withLibraryMusicAlbumsOnly().mapNotNull { section ->
+        if (section.browseId?.startsWith("FEmusic_charts") == true ||
+            section.browseId?.startsWith("FEmusic_immersive") == true ||
+            section.browseId?.startsWith("FEmusic_community") == true ||
+            section.isMoodAndGenresSection()
+        ) {
+            return@mapNotNull null
+        }
         val remainingItems =
             when {
-                section.browseId?.startsWith("FEmusic_charts") == true -> {
-                    section.items.filterNot { it is SongItem }
-                }
-
-                section.browseId?.startsWith("FEmusic_new_releases") == true -> {
-                    section.items.filterNot { it is AlbumItem }
-                }
-
-                section.browseId?.startsWith("FEmusic_listening_review") == true -> {
-                    section.items.filterNot { it is PlaylistItem }
-                }
-
-                section.browseId?.startsWith("FEmusic_immersive") == true -> {
-                    section.items.filterNot { it is PodcastItem }
-                }
-
-                section.browseId?.startsWith("FEmusic_community") == true -> {
-                    section.items.filterNot { it is PlaylistItem }
-                }
-
-                section.isMoodAndGenresSection() -> {
-                    section.items.filterNot { it is BrowseItem }
-                }
-
+                section.browseId?.startsWith("FEmusic_new_releases") == true -> section.items.filterNot { it is AlbumItem }
+                section.browseId?.startsWith("FEmusic_listening_review") == true -> section.items.filterNot { it is PlaylistItem }
                 section.isQuickPicksSection() ||
                     section.browseId?.startsWith("FEmusic_listen_again") == true ||
-                    section.browseId?.startsWith("FEmusic_forgotten_favorites") == true -> {
-                    section.items.filterNot { it is SongItem }
-                }
-
-                section.browseId?.startsWith("FEmusic_similar") == true -> {
-                    emptyList()
-                }
-
-                else -> {
-                    section.items
-                }
+                    section.browseId?.startsWith("FEmusic_forgotten_favorites") == true -> section.items.filterNot { it is SongItem }
+                section.browseId?.startsWith("FEmusic_similar") == true -> emptyList()
+                else -> section.items.filterNot { it is PodcastItem || it is EpisodeItem }
             }
         val uniqueItems = remainingItems.distinctBy(::canonicalHomeItemId)
         section.copy(items = uniqueItems).takeIf { uniqueItems.isNotEmpty() }
@@ -2574,22 +2334,7 @@ internal data class HomeFilterIdentity(
     fun requiresRefreshAfter(previous: HomeFilterIdentity): Boolean =
         !songs.containsAll(previous.songs) || !artists.containsAll(previous.artists) ||
             settings.zip(previous.settings).any { (current, old) -> old && !current } ||
-            minimumDuration < previous.minimumDuration || !aiArtists.containsAll(previous.aiArtists)
-}
-
-private fun homeFilterIdentity() =
-    HomeFilterIdentity(
-        songs = BlockedContent.songIds(),
-        artists = BlockedContent.artists().mapTo(mutableSetOf()) { "${it.id}:${it.name}" },
-        settings =
-            Settings.shared.run {
-                listOf(explicitOnly, hideExplicit && !explicitOnly, hideVideoSongs, hideNonMusicalVideos, hidePodcasts)
-            },
-        minimumDuration = Settings.shared.run { if (hideShortSongs) minimumSongDurationSeconds.toLong() else 0L },
-        aiArtists = Settings.shared.run { if (blockAiSlopArtists) AiSlopBlocklist.parse(aiSlopBlocklistCache) else emptySet() },
-    )
-
-internal fun <K, T> boundedHomeChipCache(
+            minimumDuration  boundedHomeChipCache(
     cache: Map<K, T>,
     key: K,
     value: T,
@@ -2635,18 +2380,18 @@ internal fun InnerTube.SessionSnapshot.homeCacheSessionKey(): String =
 internal fun HomeViewModel.HomeUiState.withoutHiddenHomeItems(filter: HomeContentFilter): HomeViewModel.HomeUiState =
     copy(
         data = data?.let(filter::filterSections),
-        discoverySections = filter.filterSections(discoverySections),
-        trending = filter.filterItems(trending),
-        albumCharts = filter.filterItems(albumCharts),
+        discoverySections = emptyList(),
+        trending = emptyList(),
+        albumCharts = emptyList(),
         quickPicks = filter.filterItems(quickPicks),
         speedDialItems = speedDialItems.filter { it.id in speedDialPinnedIds || !filter.hides(it) },
         newReleases = filter.filterItems(newReleases),
         keepListening = filter.filterItems(keepListening),
         forgottenFavorites = filter.filterItems(forgottenFavorites),
         recentlyPlayed = filter.filterItems(recentlyPlayed),
-        communityPlaylist = filter.filterItems(communityPlaylist),
+        communityPlaylist = emptyList(),
         recapPlaylists = filter.filterItems(recapPlaylists),
-        podcasts = filter.filterItems(podcasts),
+        podcasts = emptyList(),
         similarRecommendations =
             similarRecommendations.mapNotNull { recommendation ->
                 val items = filter.filterItems(recommendation.items)
@@ -2655,10 +2400,6 @@ internal fun HomeViewModel.HomeUiState.withoutHiddenHomeItems(filter: HomeConten
         sections = filter.filterSections(sections),
     )
 
-/**
- * Classic (13.x) Quick picks: songs related to what you played recently plus a few forgotten
- * favourites, all from the local listening history, shuffled.
- */
 internal fun classicQuickPicks(
     localQuickPicks: List<SongItem>,
     localForgottenFavorites: List<SongItem>,
@@ -2681,10 +2422,9 @@ private fun preferredQuickPicks(
     apiQuickPicks: List<SongItem>,
     current: List<SongItem>,
     excludedIds: Set<String>,
-): List<SongItem> {
-    val (preferred, fallback) =
-        if (Settings.shared.useLocalHomeRecommendations) current to apiQuickPicks else apiQuickPicks to current
-    return preferred
+): List<SongItem> =
+    current
         .filterNot { canonicalHomeItemId(it) in excludedIds }
-        .ifEmpty { fallback.filterNot { canonicalHomeItemId(it) in excludedIds } }
-}
+        .ifEmpty { apiQuickPicks.filterNot { canonicalHomeItemId(it) in excludedIds } }
+        
+                
